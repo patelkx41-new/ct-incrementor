@@ -1,0 +1,36 @@
+# connect.yaml
+# Deploy the app as a Connect "service" that exposes `/extension` and `/health`
+deployAs:
+  - name: cartSequencer
+    applicationType: service
+    endpoint: /           # the service root; our app exposes /extension and /health under it
+    scripts:
+    # (optional) add postDeploy/preUndeploy hooks as needed
+    # postDeploy: npm ci && node dist/index.js
+    # preUndeploy: echo "cleanup"
+    configuration:
+      # Non-secret env vars that will be visible to deployers
+      standardConfiguration:
+        - key: CTP_PROJECT_KEY
+          description: Project key of the Composable Commerce project
+          required: true
+        - key: CTP_AUTH_URL
+          description: Auth host (e.g. https://auth.europe-west1.gcp.commercetools.com)
+          required: true
+        - key: CTP_API_URL
+          description: API host (e.g. https://api.europe-west1.gcp.commercetools.com)
+          required: true
+        - key: EXTENSION_SHARED_SECRET
+          description: Shared secret used by AuthorizationHeaderAuthentication
+          required: true
+      # Secrets will be encrypted by Connect and injected as env vars
+      securedConfiguration:
+        - key: CTP_CLIENT_ID
+          description: API client id with minimum scopes (manage_carts, manage_types, manage_key_value_documents)
+          required: true
+        - key: CTP_CLIENT_SECRET
+          description: API client secret
+          required: true
+        - key: CTP_SCOPE
+          description: Space-separated scopes for the client (e.g. "manage_carts:<projectKey> manage_types:<projectKey> manage_key_value_documents:<projectKey>")
+          required: true

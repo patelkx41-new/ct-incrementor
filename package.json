@@ -1,0 +1,29 @@
+{
+  "name": "ct-connect-cart-sequencer",
+  "version": "1.0.0",
+  "description": "Commercetools Connect app: cart key & line item numbering via API Extension",
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "dev": "ts-node-dev --respawn --clear ./src/index.ts"
+  },
+  "dependencies": {
+    "@commercetools/platform-sdk": "^3.0.0",
+    "@commercetools/sdk-client-v2": "^3.0.0",
+    "@commercetools/sdk-middleware-auth": "^6.0.0",
+    "@commercetools/sdk-middleware-http": "^6.0.0",
+    "dotenv": "^17.2.3",
+    "express": "^4.19.2",
+    "helmet": "^7.0.0",
+    "morgan": "^1.10.0",
+    "node-fetch": "^3.3.2"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/morgan": "^1.9.10",
+    "ts-node": "^10.9.2",
+    "ts-node-dev": "^2.0.0",
+    "typescript": "^5.6.3"
+  }
+}
