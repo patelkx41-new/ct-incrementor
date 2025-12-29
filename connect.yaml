@@ -1,13 +1,11 @@
 # connect.yaml
 # Deploy the app as a Connect "service" that exposes `/extension` and `/health`
 deployAs:
-  - name: cartSequencer
+  - name: ct-connect-cart-sequencer
     applicationType: service
     endpoint: /           # the service root; our app exposes /extension and /health under it
     scripts:
-    # (optional) add postDeploy/preUndeploy hooks as needed
-    # postDeploy: npm ci && node dist/index.js
-    # preUndeploy: echo "cleanup"
+      postDeploy: node ct-connect-cart-sequencer/scripts/post-deploy.js
     configuration:
       # Non-secret env vars that will be visible to deployers
       standardConfiguration:
