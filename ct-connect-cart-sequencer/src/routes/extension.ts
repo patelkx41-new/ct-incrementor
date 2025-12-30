@@ -29,7 +29,7 @@ router.post('/', async (req, res) => {
   // A) Cart Create -> set a unique key
   if (payload?.action === 'Create') {
     const seq = await nextCartSeq();
-    const key = `${seq.toString().padStart(6, '0')}`;
+    const key = `${seq.toString().padStart(8, '0')}`;
     resultActions.push(setCartKeyAction(key));
   }
 
