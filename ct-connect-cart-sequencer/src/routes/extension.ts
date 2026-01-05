@@ -1,11 +1,9 @@
-
-// src/routes/extension.ts
 import { Router } from 'express';
-import { nextCartSeq } from './seq.js'; // atomic sequence (DB/Redis or similar)
+import { nextCartSeq } from './seq.js'; // atomic sequence generator (DB/Redis/customObjects)
 
 const router = Router();
 
-/** ---------- Minimal types for clarity ---------- */
+/** ---------- Types ---------- */
 type AddLineItemAction = {
   action: 'addLineItem';
   sku?: string;
@@ -21,17 +19,14 @@ type GenericUpdateAction =
 
 interface ExtensionPayload {
   action?: 'Create' | 'Update';
-  // Note: some environments pass 'updates', others pass 'actions'.
   updates?: GenericUpdateAction[];
   actions?: GenericUpdateAction[];
   resource?: {
     typeId?: string;
     obj?: any;
-    // Some destinations may place actions here too:
     updates?: GenericUpdateAction[];
     actions?: GenericUpdateAction[];
   };
-  // When a gateway forwards the direct cart update body
   version?: number;
 }
 
@@ -47,26 +42,37 @@ interface Cart {
 function padSeq(n: number, width = 8): string {
   return n.toString().padStart(width, '0');
 }
-function deriveLineItemKey(cartKey: string, position: number): string {
-  return `${cartKey}${position}`;
+
+function generateLineItemKey(cartKey: string, sku?: string): string {
+  console.log('generateLineItemKey');
+
+  // Example: CARTKEY-SKU-<timestamp>
+  return sku ? `${sku}` : `Test`;
 }
 
-/** ---------- Find incoming updates wherever they are ---------- */
 function findIncomingUpdates(payload: ExtensionPayload, reqBody: any): GenericUpdateAction[] {
   const candidates: (GenericUpdateAction[] | undefined)[] = [
     payload?.updates,
     payload?.actions,
     payload?.resource?.updates,
     payload?.resource?.actions,
-    Array.isArray(reqBody?.actions) ? reqBody.actions : undefined, // direct cart update body
+    Array.isArray(reqBody?.actions) ? reqBody.actions : undefined,
   ];
-  for (const c of candidates) {
-    if (Array.isArray(c)) return c;
+
+  for (const [index, c] of candidates.entries()) {
+    if (Array.isArray(c)) {
+      console.log(`[findIncomingUpdates] Selected candidate index ${index}`);
+      console.log(`[findIncomingUpdates] Updates:`, JSON.stringify(c, null, 2));
+      return c;
+    }
   }
+
+  console.log('[findIncomingUpdates] No updates found in payload or reqBody');
   return [];
 }
 
-/** ---------- Core logic (inject keys into every addLineItem) ---------- */
+
+/** ---------- Core logic ---------- */
 async function buildCartUpdateActions(
     payload: ExtensionPayload,
     cart: Cart,
@@ -76,6 +82,7 @@ async function buildCartUpdateActions(
 
   // CREATE: ensure cart.key exists
   if (payload?.action === 'Create') {
+    console.log('Create 75');
     const seq = await nextCartSeqFn();
     const cartKey = padSeq(seq, 8);
     result.push({ action: 'setKey', key: cartKey });
@@ -84,29 +91,34 @@ async function buildCartUpdateActions(
 
   // UPDATE (or direct body with version)
   if (payload?.action === 'Update' || payload?.version) {
+    console.log('Update 83');
     const incomingUpdates = findIncomingUpdates(payload, payload);
-    const currentCount = cart.lineItems?.length ?? 0;
+    console.log('Update 84');
 
     // Ensure cart.key exists; if missing, set it first
-    let keyForDerivation = cart.key;
-    if (!keyForDerivation) {
-      const seq = await nextCartSeqFn();
-      keyForDerivation = padSeq(seq, 8);
-      result.push({ action: 'setKey', key: keyForDerivation });
-    }
+    let cartKey = cart.key;
+    console.log('cartKey:'+cartKey+'85');
 
-    let addOffset = 0;
+    if (!cartKey) {
+      const seq = await nextCartSeqFn();
+      cartKey = padSeq(seq, 8);
+      result.push({ action: 'setKey', key: cartKey });
+    }
+    console.log('86');
+
     const mutatedUpdates = incomingUpdates.map((u) => {
       if (u.action === 'addLineItem') {
-        const add = u as AddLineItemAction;
-        // Since customers never send keys, always set one
-        const position = currentCount + addOffset + 1; // stable within this update
-        add.key = deriveLineItemKey(keyForDerivation!, position);
-        addOffset += 1;
-        return add;
+        console.log('addLineItem 95');
+        return {
+          ...u,
+          key: generateLineItemKey(cartKey!, u.sku),
+        };
       }
       return u;
     });
+
+    console.log('117');
+
 
     result.push(...mutatedUpdates);
   }
@@ -114,37 +126,24 @@ async function buildCartUpdateActions(
   return result;
 }
 
-/** ---------- Route with simple console logger ---------- */
+/** ---------- Route ---------- */
 router.post('/', async (req, res) => {
-  // Basic request info (safe headers only)
   console.log('--- Cart Extension Request ---');
   console.log('Time:', new Date().toISOString());
-  console.log('Method:', req.method, 'URL:', req.originalUrl);
   console.log('Headers:', {
     'content-type': req.headers['content-type'],
     'user-agent': req.headers['user-agent'],
     'x-correlation-id': req.headers['x-correlation-id'],
   });
 
-  // Pretty-print the full payload once
-  try {
-    console.log('Incoming Payload:', JSON.stringify(req.body, null, 2));
-  } catch {
-    console.log('Incoming Payload: <unserializable>');
-  }
-
   const payload: ExtensionPayload = req.body;
 
-  // Only handle cart resource (when snapshot provided)
+  // Only handle cart resource
   const typeId = payload?.resource?.typeId;
   if (typeId !== 'cart') {
-    console.log('Not a cart resource or snapshot missing; returning empty actions.');
-    console.log('--- Cart Extension Response ---');
-    console.log('actions: []');
     return res.json({ actions: [] });
   }
 
-  // Snapshot cart info
   const cartObj = payload?.resource?.obj ?? {};
   const cart: Cart = {
     id: cartObj?.id,
@@ -155,31 +154,8 @@ router.post('/', async (req, res) => {
     })),
   };
 
-  console.log('Cart Snapshot:', {
-    id: cart.id, version: cart.version, key: cart.key,
-    lineItemsCount: cart.lineItems?.length ?? 0,
-  });
-
-  // Normalize and log updates/actions before processing
-  const normalizedUpdates = findIncomingUpdates(payload, req.body);
-  const source =
-      Array.isArray(payload?.updates) ? 'payload.updates' :
-          Array.isArray(payload?.actions) ? 'payload.actions' :
-              Array.isArray(payload?.resource?.updates) ? 'payload.resource.updates' :
-                  Array.isArray(payload?.resource?.actions) ? 'payload.resource.actions' :
-                      Array.isArray(req.body?.actions) ? 'req.body.actions (direct cart update body)' :
-                          'none';
-
-  console.log('Normalized updates source:', source);
-  console.log('Normalized updates:', JSON.stringify(normalizedUpdates, null, 2));
-
   try {
     const actions = await buildCartUpdateActions(payload, cart, nextCartSeq);
-
-    // Log computed actions
-    console.log('Computed actions:', JSON.stringify(actions, null, 2));
-    console.log('--- Cart Extension Response ---');
-
     return res.json({ actions });
   } catch (err: any) {
     console.error('Extension error:', err?.message || err);
