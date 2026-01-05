@@ -1,100 +1,125 @@
 
 // src/routes/extension.ts
 import { Router } from 'express';
-import { nextCartSeq, nextLineItemSeq } from './seq.js';
-import { setCartKeyAction, ensureLineItemType, setLineItemSeq } from '../lib/actions.js';
+import { nextCartSeq } from './seq.js'; // must be atomic (DB sequence / Redis INCR)
 
 const router = Router();
 
-/**
- * Expected payload shape (simplified):
- * {
- *   action: "Create" | "Update",
- *   resource: { typeId: "cart", obj: Cart },
- *   updates?: [{ action: "addLineItem", ... }, ...] // optional, CT includes update actions in extension payload context
- * }
- * NOTE: Exact shape may vary; CT supplies the resource snapshot in `resource.obj`
- */
+/** Types kept minimal for clarity. Extend as needed. */
+type AddLineItemAction = {
+  action: 'addLineItem';
+  productId?: string;
+  variantId?: number;
+  sku?: string;
+  quantity?: number;
+  key?: string; // we'll set this (clients never send it)
+};
+type GenericUpdateAction = AddLineItemAction | { action: string; [k: string]: any };
+
+interface ExtensionPayload {
+  action?: 'Create' | 'Update';
+  updates?: GenericUpdateAction[];
+}
+interface LineItem {
+  id: string;
+  key?: string;
+}
+interface Cart {
+  id: string;
+  version: number;
+  key?: string;
+  lineItems?: LineItem[];
+}
+
+/** Pads numeric sequence to fixed width (default 8). */
+function padSeq(n: number, width = 8): string {
+  return n.toString().padStart(width, '0');
+}
+
+/** cart.key + 1-based position => deterministic line item key */
+function deriveLineItemKey(cartKey: string, position: number): string {
+  return `${cartKey}${position}`;
+}
+
+/** Core logic */
+async function buildCartUpdateActions(
+    payload: ExtensionPayload,
+    cart: Cart,
+    nextCartSeqFn: () => Promise<number>
+): Promise<GenericUpdateAction[]> {
+  const actions: GenericUpdateAction[] = [];
+
+  if (payload?.action === 'Create') {
+    // Always set cart.key at creation so we can derive line item keys later
+    const seq = await nextCartSeqFn();
+    const cartKey = padSeq(seq, 8);
+    actions.push({ action: 'setKey', key: cartKey });
+    return actions;
+  }
+
+  if (payload?.action === 'Update') {
+    const updates = Array.isArray(payload?.updates) ? payload.updates : [];
+    const cartKey = cart.key;
+
+    // If cart.key is missing (e.g., cart was created outside extension), set it now.
+    // This ensures we can derive deterministic keys for adds.
+    if (!cartKey) {
+      const seq = await nextCartSeqFn();
+      const newKey = padSeq(seq, 8);
+      actions.push({ action: 'setKey', key: newKey });
+    }
+
+    const keyForDerivation = cartKey ?? (actions.find(a => a.action === 'setKey') as any)?.key ?? '';
+    const currentCount = cart.lineItems?.length ?? 0;
+
+    // Inject key for every addLineItem (clients never send keys)
+    let addOffset = 0;
+    const mutatedUpdates = updates.map((u) => {
+      if (u.action === 'addLineItem') {
+        const add = u as AddLineItemAction;
+        const position = currentCount + addOffset + 1;
+        add.key = deriveLineItemKey(keyForDerivation, position);
+        addOffset += 1;
+        return add;
+      }
+      return u;
+    });
+
+    actions.push(...mutatedUpdates);
+    return actions;
+  }
+
+  return actions;
+}
+
+/** Express route */
 router.post('/', async (req, res) => {
   const payload = req.body;
-  const resultActions: any[] = [];
 
-  // Guard: only handle carts
+  // Only handle carts
   if (payload?.resource?.typeId !== 'cart') {
     return res.json({ actions: [] });
   }
 
-  const cart = payload?.resource?.obj;
+  const cart: Cart = {
+    id: payload?.resource?.obj?.id,
+    version: payload?.resource?.obj?.version,
+    key: payload?.resource?.obj?.key,
+    lineItems:
+        payload?.resource?.obj?.lineItems?.map((li: any) => ({
+          id: li.id,
+          key: li.key,
+        })) ?? [],
+  };
 
-  // A) Cart Create -> set a unique key
-  if (payload?.action === 'Create') {
-    const seq = await nextCartSeq();
-    const key = `${seq.toString().padStart(8, '0')}`;
-    resultActions.push(setCartKeyAction(key));
-  }
+  const extPayload: ExtensionPayload = {
+    action: payload?.action,
+    updates: payload?.updates,
+  };
 
-  if (payload?.action === 'Update') {
-    const requestedAdds = Array.isArray(payload?.updates)
-        ? payload.updates.filter((a: any) => a?.action === 'addLineItem')
-        : [];
+  const actions = await buildCartUpdateActions(extPayload, cart, nextCartSeq);
 
-    // Handle new line items from updates
-    requestedAdds.forEach((add: any, index: number) => {
-      // Derive lineItemKey = cartKey + index+1
-      const derivedKey = `${cart.key}${(cart.lineItems?.length || 0) + index + 1}`;
-
-      // If client didn’t provide a key, set one
-      resultActions.push({
-        action: 'setLineItemKey',
-        lineItemId: add.lineItemId, // commercetools will provide this after addLineItem
-        key: derivedKey,
-      });
-    });
-
-    // Handle existing line items missing a key
-    if (cart?.lineItems?.length) {
-      cart.lineItems.forEach((li: any, index: number) => {
-        if (!li.key) {
-          const compositeKey = `${cart.key}${index + 1}`;
-          resultActions.push({
-            action: 'setLineItemKey',
-            lineItemId: li.id,
-            key: compositeKey,
-          });
-        }
-      });
-    }
-  }
-
-
-  // B) Cart Update with addLineItem -> assign lineItemSeq
-  // if (payload?.action === 'Update') {
-  //   const requestedAdds = Array.isArray(payload?.updates)
-  //       ? payload.updates.filter((a: any) => a?.action === 'addLineItem')
-  //       : [];
-  //
-  //   if (requestedAdds.length > 0 && cart?.lineItems?.length) {
-  //     // Type reference for our LineItem custom field
-  //     const typeRef = { typeId: 'type', key: 'line-item-seq-type' };
-  //
-  //     // For each line item lacking the field, stamp sequence
-  //     // (CT merges items by rules incl. lineItemKey & SKU etc.)
-  //     for (const li of cart.lineItems) {
-  //       const hasSeq = li?.custom?.fields?.lineItemSeq !== undefined;
-  //       if (!hasSeq) {
-  //         const idOrKey = li.key ? { lineItemKey: li.key } : { lineItemId: li.id };
-  //         resultActions.push(ensureLineItemType(idOrKey, typeRef));
-  //
-  //         // per-cart increasing number
-  //         const nextSeq = await nextLineItemSeq(cart.id);
-  //         resultActions.push(setLineItemSeq(idOrKey, nextSeq));
-  //       }
-  //     }
-  //   }
-  // }
-
-  // Return actions to CT (it will apply before persisting)
-  return res.json({ actions: resultActions });
+  return res.json({ actions });
 });
 
 export default router;
