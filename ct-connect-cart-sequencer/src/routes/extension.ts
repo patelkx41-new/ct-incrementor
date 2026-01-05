@@ -1,61 +1,32 @@
 
 // src/routes/extension.ts
 import { Router } from 'express';
-import { nextCartSeq } from './seq.js'; // your atomic sequence function
+import { nextCartSeq } from './seq.js'; // atomic sequence (DB/Redis or similar)
 
 const router = Router();
 
-/** ---------- Simple console logger middleware ---------- */
-router.use((req, _res, next) => {
-  const start = Date.now();
-  // Basic correlation id – use request header if present else generate
-  const correlationId =
-      (req.headers['x-correlation-id'] as string) ||
-      `cid-${Math.random().toString(36).slice(2, 10)}`;
-
-  // Pick a few headers to log; mask any secrets if needed
-  const headersToLog = {
-    'content-type': req.headers['content-type'],
-    'x-correlation-id': req.headers['x-correlation-id'],
-    'user-agent': req.headers['user-agent'],
-  };
-
-  console.log(
-      `[${new Date().toISOString()}] [${correlationId}] >> ${req.method} ${req.originalUrl}`
-  );
-  console.log(`[${correlationId}] headers:`, headersToLog);
-
-  // Body is already parsed by express.json(); if you need raw, add a raw parser earlier.
-  try {
-    console.log(`[${correlationId}] body:`, JSON.stringify(req.body, null, 2));
-  } catch {
-    console.log(`[${correlationId}] body: <unserializable>`);
-  }
-
-  // Attach to request for downstream logs
-  (req as any)._log = { start, correlationId };
-  next();
-});
-
-/** ---------- Types (kept minimal) ---------- */
+/** ---------- Minimal types for clarity ---------- */
 type AddLineItemAction = {
   action: 'addLineItem';
+  sku?: string;
   productId?: string;
   variantId?: number;
-  sku?: string;
   quantity?: number;
-  key?: string;
+  key?: string; // we inject this
 };
 type GenericUpdateAction = AddLineItemAction | { action: string; [k: string]: any };
 
 interface ExtensionPayload {
   action?: 'Create' | 'Update';
+  // Note: some environments pass 'updates', others pass 'actions'.
   updates?: GenericUpdateAction[];
+  actions?: GenericUpdateAction[];
+  resource?: {
+    typeId?: string;
+    obj?: any;
+  };
 }
-interface LineItem {
-  id: string;
-  key?: string;
-}
+interface LineItem { id: string; key?: string; }
 interface Cart {
   id: string;
   version: number;
@@ -71,7 +42,7 @@ function deriveLineItemKey(cartKey: string, position: number): string {
   return `${cartKey}${position}`;
 }
 
-/** ---------- Core logic (always inject key on addLineItem) ---------- */
+/** ---------- Core logic (inject keys into every addLineItem) ---------- */
 async function buildCartUpdateActions(
     payload: ExtensionPayload,
     cart: Cart,
@@ -79,12 +50,8 @@ async function buildCartUpdateActions(
 ): Promise<GenericUpdateAction[]> {
   const result: GenericUpdateAction[] = [];
 
-
-// Log the entire incoming payload
-  console.log('Incoming Payload:', JSON.stringify(payload, null, 2));
-
   if (payload?.action === 'Create') {
-    console.log('in Create action');
+    // Ensure cart.key is set at creation so keys can be derived later
     const seq = await nextCartSeqFn();
     const cartKey = padSeq(seq, 8);
     result.push({ action: 'setKey', key: cartKey });
@@ -92,11 +59,14 @@ async function buildCartUpdateActions(
   }
 
   if (payload?.action === 'Update') {
-    console.log('in Update action');
-    const updates = Array.isArray(payload?.updates) ? payload.updates : [];
+    // Normalize incoming update array: prefer 'updates'; else use 'actions'
+    const incomingUpdates: GenericUpdateAction[] =
+        Array.isArray(payload?.updates) ? payload.updates :
+            Array.isArray(payload?.actions) ? payload.actions : [];
+
     const currentCount = cart.lineItems?.length ?? 0;
 
-    // Ensure cart.key exists; if not, set it first
+    // Ensure cart.key exists; if missing, set it first
     let keyForDerivation = cart.key;
     if (!keyForDerivation) {
       const seq = await nextCartSeqFn();
@@ -105,10 +75,11 @@ async function buildCartUpdateActions(
     }
 
     let addOffset = 0;
-    const mutatedUpdates = updates.map((u) => {
+    const mutatedUpdates = incomingUpdates.map((u) => {
       if (u.action === 'addLineItem') {
         const add = u as AddLineItemAction;
-        const position = currentCount + addOffset + 1;
+        // Since customers never send keys, we always set one
+        const position = currentCount + addOffset + 1; // stable within this update
         add.key = deriveLineItemKey(keyForDerivation!, position);
         addOffset += 1;
         return add;
@@ -122,74 +93,69 @@ async function buildCartUpdateActions(
   return result;
 }
 
-/** ---------- Route ---------- */
+/** ---------- Route with simple console logger ---------- */
 router.post('/', async (req, res) => {
-  const { correlationId, start } = (req as any)._log ?? {
-    correlationId: 'cid-unknown',
-    start: Date.now(),
-  };
+  // Basic request info (safe headers only)
+  console.log('--- Cart Extension Request ---');
+  console.log('Time:', new Date().toISOString());
+  console.log('Method:', req.method, 'URL:', req.originalUrl);
+  console.log('Headers:', {
+    'content-type': req.headers['content-type'],
+    'user-agent': req.headers['user-agent'],
+    'x-correlation-id': req.headers['x-correlation-id'],
+  });
 
-  const payload = req.body;
-
-  // Only handle carts
-  if (payload?.resource?.typeId !== 'cart') {
-    console.log(`[${correlationId}] resource not a cart. Returning empty actions.`);
-    const status = 200;
-    console.log(
-        `[${correlationId}] << ${status} in ${Date.now() - start}ms actions: []`
-    );
-    return res.status(status).json({ actions: [] });
+  // Pretty-print the full payload once
+  try {
+    console.log('Incoming Payload:', JSON.stringify(req.body, null, 2));
+  } catch {
+    console.log('Incoming Payload: <unserializable>');
   }
 
+  const payload: ExtensionPayload = req.body;
+
+  // Only handle cart resource
+  const typeId = payload?.resource?.typeId;
+  if (typeId !== 'cart') {
+    console.log('Not a cart resource; returning empty actions.');
+    console.log('--- Cart Extension Response ---');
+    console.log('actions: []');
+    return res.json({ actions: [] });
+  }
+
+  // Snapshot cart info
+  const cartObj = payload?.resource?.obj ?? {};
   const cart: Cart = {
-    id: payload?.resource?.obj?.id,
-    version: payload?.resource?.obj?.version,
-    key: payload?.resource?.obj?.key,
-    lineItems:
-        payload?.resource?.obj?.lineItems?.map((li: any) => ({
-          id: li.id,
-          key: li.key,
-        })) ?? [],
+    id: cartObj?.id,
+    version: cartObj?.version,
+    key: cartObj?.key,
+    lineItems: (cartObj?.lineItems ?? []).map((li: any) => ({
+      id: li.id, key: li.key,
+    })),
   };
 
-  const extPayload: ExtensionPayload = {
-    action: payload?.action,
-    updates: payload?.updates,
-  };
-
-  console.log(`[${correlationId}] cart snapshot:`, {
-    id: cart.id,
-    version: cart.version,
-    key: cart.key,
+  console.log('Cart Snapshot:', {
+    id: cart.id, version: cart.version, key: cart.key,
     lineItemsCount: cart.lineItems?.length ?? 0,
   });
-  console.log(`[${correlationId}] incoming updates:`, extPayload.updates);
+
+  // Normalize and log updates/actions before processing
+  const normalizedUpdates: GenericUpdateAction[] =
+      Array.isArray(payload?.updates) ? payload.updates :
+          Array.isArray(payload?.actions) ? payload.actions : [];
+  console.log('Normalized updates:', JSON.stringify(normalizedUpdates, null, 2));
 
   try {
-    const actions = await buildCartUpdateActions(extPayload, cart, nextCartSeq);
+    const actions = await buildCartUpdateActions(payload, cart, nextCartSeq);
 
-    // Log computed actions before returning
-    console.log(
-        `[${correlationId}] computed actions:`,
-        JSON.stringify(actions, null, 2)
-    );
+    // Log computed actions
+    console.log('Computed actions:', JSON.stringify(actions, null, 2));
+    console.log('--- Cart Extension Response ---');
 
-    const status = 200;
-    console.log(
-        `[${correlationId}] << ${status} in ${Date.now() - start}ms`
-    );
-    return res.status(status).json({ actions });
+    return res.json({ actions });
   } catch (err: any) {
-    const status = 500;
-    console.error(
-        `[${correlationId}] ERROR << ${status} in ${Date.now() - start}ms:`,
-        err?.message || err
-    );
-    return res.status(status).json({
-      message: 'Extension failed',
-      error: err?.message || String(err),
-      actions: [],
-    });
+    console.error('Extension error:', err?.message || err);
+    return res.status(500).json({ actions: [], error: err?.message || String(err) });
   }
 });
 
