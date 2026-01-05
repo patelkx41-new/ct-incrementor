@@ -16,6 +16,8 @@ app.use(express.json({ limit: '256kb' }));
 // Basic logging (disable in prod if needed)
 app.use(morgan('combined'));
 
+app.use(express.json()); // IMPORTANT: must be before mounting the route
+
 // Verify Extension calls (shared secret in Authorization header)
 app.use('/extension', verifyExtensionAuth, extensionRouter);
 
