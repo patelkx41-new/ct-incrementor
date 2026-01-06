@@ -42,7 +42,7 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
       if (u.action === 'addLineItem') {
         result.push({
           ...u,
-          key: `${cartKey}${counter}`, // if you want lineItem.key as string
+          // key: `${cartKey}${counter}`, // if you want lineItem.key as string
           // OR use custom field if you prefer numeric type
           custom: {
             type: { key: 'line-item-seq-type' },
