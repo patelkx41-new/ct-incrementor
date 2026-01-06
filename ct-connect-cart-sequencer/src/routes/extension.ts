@@ -50,7 +50,11 @@ function generateLineItemKey(cartKey: string, sku?: string): string {
   return sku ? `${sku}` : `Test`;
 }
 
+
 function findIncomingUpdates(payload: ExtensionPayload, reqBody: any): GenericUpdateAction[] {
+  // Log the full payload for debugging
+  console.log('[findIncomingUpdates] Full payload:', JSON.stringify(payload, null, 2));
+
   const candidates: (GenericUpdateAction[] | undefined)[] = [
     payload?.updates,
     payload?.actions,
@@ -70,6 +74,7 @@ function findIncomingUpdates(payload: ExtensionPayload, reqBody: any): GenericUp
   console.log('[findIncomingUpdates] No updates found in payload or reqBody');
   return [];
 }
+
 
 
 /** ---------- Core logic ---------- */
