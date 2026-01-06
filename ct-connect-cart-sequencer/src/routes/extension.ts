@@ -8,8 +8,9 @@ function padSeq(n: number, width = 8): string {
   return n.toString().padStart(width, '0');
 }
 
-function generateLineItemKey(cartKey: string, index: number): string {
-  return `${cartKey}${index}`;
+function generateLineItemSeq(cartKey: string, index: number): number {
+  // Concatenate cartKey (string of digits) + index, then parse as number
+  return parseInt(`${cartKey}${index}`, 10);
 }
 
 /** ---------- Core logic ---------- */
@@ -33,7 +34,7 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
       result.push({ action: 'setKey', key: cartKey });
     }
 
-    // Inject keys into incoming addLineItem actions
+    // Inject numeric identifiers into incoming addLineItem actions
     const incomingUpdates = payload?.resource?.actions ?? [];
     let counter = (cart.lineItems?.length ?? 0) + 1;
 
@@ -41,23 +42,30 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
       if (u.action === 'addLineItem') {
         result.push({
           ...u,
-          key: generateLineItemKey(cartKey!, counter++),
+          key: `${cartKey}${counter}`, // if you want lineItem.key as string
+          // OR use custom field if you prefer numeric type
+          custom: {
+            type: { key: 'line-item-seq-type' },
+            fields: {
+              lineItemSeq: generateLineItemSeq(cartKey!, counter),
+            },
+          },
         });
+        counter++;
       } else {
         result.push(u);
       }
     });
 
-    // Add custom field for existing lineItems missing a key
+    // Add numeric custom field for existing lineItems missing a key
     (cart.lineItems ?? []).forEach((li: any, index: number) => {
       if (!li.key) {
-        // Ensure the line item has the custom type assigned
         result.push({
           action: 'setLineItemCustomType',
           lineItemId: li.id,
-          type: { key: 'line-item-seq-type' }, // must be created in your project
+          type: { key: 'line-item-seq-type' }, // must exist in your project
           fields: {
-            lineItemSeq: generateLineItemKey(cartKey!, index + 1),
+            lineItemSeq: generateLineItemSeq(cartKey!, index + 1),
           },
         });
       }
