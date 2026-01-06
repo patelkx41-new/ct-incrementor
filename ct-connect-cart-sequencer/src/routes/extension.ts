@@ -9,7 +9,7 @@ function padSeq(n: number, width = 8): string {
 }
 
 function generateLineItemKey(cartKey: string, index: number): string {
-  return `${cartKey}-${index}`;
+  return `${cartKey}${index}`;
 }
 
 /** ---------- Core logic ---------- */
