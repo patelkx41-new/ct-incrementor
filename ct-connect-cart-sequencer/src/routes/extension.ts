@@ -19,11 +19,13 @@ function getOrCreateLineItemSeq(
     seqMap: Map<string, number>
 ): number {
   if (seqMap.has(sku)) {
-    return seqMap.get(sku)!; // reuse existing seq for same SKU
+    console.log(`Reusing existing lineItemSeq=${seqMap.get(sku)} for sku=${sku}`);
+    return seqMap.get(sku)!;
   }
   const nextIndex = seqMap.size + 1;
   const seqValue = parseInt(`${cartKey}${nextIndex}`, 10);
   seqMap.set(sku, seqValue);
+  console.log(`Generated new lineItemSeq=${seqValue} for sku=${sku}`);
   return seqValue;
 }
 
@@ -31,21 +33,26 @@ function getOrCreateLineItemSeq(
 async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
   const result: any[] = [];
 
-  // CREATE: ensure cart.key exists and assign lineItemSeq to initial line items
+  console.log(`buildCartUpdateActions invoked with action=${payload?.action}, cartKey=${cart.key}`);
+
+  // CREATE
   if (payload?.action === 'Create') {
     const seq = await nextCartSeq();
     const cartKey = padSeq(seq, 8);
+    console.log(`Generated new cartKey=${cartKey} for Create`);
     result.push({ action: 'setKey', key: cartKey });
 
     const seqMap = new Map<string, number>();
     (cart.lineItems ?? []).forEach((li: any) => {
       const sku = li.sku || li.variant?.sku;
+      console.log(`Inspecting initial lineItem id=${li.id}, sku=${sku}, custom=${JSON.stringify(li.custom)}`);
       if (sku && !li.custom?.fields?.lineItemSeq) {
         const seqValue = getOrCreateLineItemSeq(cartKey, sku, seqMap);
+        console.log(`Assigning lineItemSeq=${seqValue} to lineItem id=${li.id}`);
         result.push({
           action: 'setLineItemCustomType',
           lineItemId: li.id,
-          type: { key: 'line-item-seq-type' }, // must exist in your project
+          type: { key: 'line-item-seq-type' },
           fields: { lineItemSeq: seqValue },
         });
       }
@@ -60,19 +67,22 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
     if (!cartKey) {
       const seq = await nextCartSeq();
       cartKey = padSeq(seq, 8);
+      console.log(`Generated new cartKey=${cartKey} for Update`);
       result.push({ action: 'setKey', key: cartKey });
     }
 
-    // Build a SKU → lineItemSeq map from existing line items
+    // Build SKU → lineItemSeq map
     const seqMap = new Map<string, number>();
     (cart.lineItems ?? []).forEach((li: any) => {
       const sku = li.sku || li.variant?.sku;
+      console.log(`Existing lineItem id=${li.id}, sku=${sku}, custom=${JSON.stringify(li.custom)}`);
       if (sku) {
         if (li.custom?.fields?.lineItemSeq) {
           seqMap.set(sku, li.custom.fields.lineItemSeq);
+          console.log(`Reusing existing lineItemSeq=${li.custom.fields.lineItemSeq} for sku=${sku}`);
         } else {
-          // Assign if missing
           const seqValue = getOrCreateLineItemSeq(cartKey!, sku, seqMap);
+          console.log(`Assigning new lineItemSeq=${seqValue} to lineItem id=${li.id}`);
           result.push({
             action: 'setLineItemCustomType',
             lineItemId: li.id,
@@ -83,19 +93,20 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
       }
     });
 
-    // Inject numeric identifiers into incoming addLineItem actions
+    // Inspect incoming update actions
     const incomingUpdates = payload?.resource?.actions ?? [];
-    incomingUpdates.forEach((u: any) => {
+    console.log(`Incoming update actions count=${incomingUpdates.length}`);
+    incomingUpdates.forEach((u: any, idx: number) => {
+      console.log(`Processing incoming action[${idx}]: ${JSON.stringify(u)}`);
       if (u.action === 'addLineItem') {
         const sku = u.sku;
         const existingSeq = seqMap.get(sku);
-
         if (existingSeq) {
-          // SKU already has a lineItemSeq → omit custom so commercetools merges
+          console.log(`SKU=${sku} already has lineItemSeq=${existingSeq}, omitting custom to allow merge`);
           result.push({ ...u });
         } else {
-          // New SKU → assign custom
           const seqValue = getOrCreateLineItemSeq(cartKey!, sku, seqMap);
+          console.log(`Assigning new lineItemSeq=${seqValue} for new SKU=${sku}`);
           result.push({
             ...u,
             custom: {
@@ -105,17 +116,19 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
           });
         }
       } else {
+        console.log(`Forwarding non-addLineItem action: ${u.action}`);
         result.push(u);
       }
     });
   }
 
+  console.log(`Final computed actions count=${result.length}`);
   return result;
 }
 
 /** ---------- Route ---------- */
 router.post('/', async (req, res) => {
-  const start = Date.now(); // start timer
+  const start = Date.now();
 
   console.log('--- Cart Extension Request ---');
   console.log('Incoming Payload:', JSON.stringify(req.body, null, 2));
@@ -143,7 +156,6 @@ router.post('/', async (req, res) => {
     console.log('Computed actions:', JSON.stringify(actions, null, 2));
     console.log(`Extension finished in ${duration} ms`);
 
-    // Warn if close to timeout
     if (duration > 1500) {
       console.warn(`⚠️ Extension execution time ${duration} ms is close to timeout limit (2000 ms)`);
     }
