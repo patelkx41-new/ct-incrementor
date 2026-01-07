@@ -31,11 +31,26 @@ function getOrCreateLineItemSeq(
 async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
   const result: any[] = [];
 
-  // CREATE: ensure cart.key exists
+  // CREATE: ensure cart.key exists and assign lineItemSeq to initial line items
   if (payload?.action === 'Create') {
     const seq = await nextCartSeq();
     const cartKey = padSeq(seq, 8);
     result.push({ action: 'setKey', key: cartKey });
+
+    const seqMap = new Map<string, number>();
+    (cart.lineItems ?? []).forEach((li: any) => {
+      const sku = li.sku || li.variant?.sku;
+      if (sku && !li.custom?.fields?.lineItemSeq) {
+        const seqValue = getOrCreateLineItemSeq(cartKey, sku, seqMap);
+        result.push({
+          action: 'setLineItemCustomType',
+          lineItemId: li.id,
+          type: { key: 'line-item-seq-type' }, // must exist in your project
+          fields: { lineItemSeq: seqValue },
+        });
+      }
+    });
+
     return result;
   }
 
@@ -61,7 +76,7 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
           result.push({
             action: 'setLineItemCustomType',
             lineItemId: li.id,
-            type: { key: 'line-item-seq-type' }, // must exist in your project
+            type: { key: 'line-item-seq-type' },
             fields: { lineItemSeq: seqValue },
           });
         }
@@ -72,16 +87,23 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
     const incomingUpdates = payload?.resource?.actions ?? [];
     incomingUpdates.forEach((u: any) => {
       if (u.action === 'addLineItem') {
-        const seqValue = getOrCreateLineItemSeq(cartKey!, u.sku, seqMap);
+        const sku = u.sku;
+        const existingSeq = seqMap.get(sku);
 
-        result.push({
-          ...u,
-          // skip lineItem.key so commercetools merges quantities
-          custom: {
-            type: { key: 'line-item-seq-type' },
-            fields: { lineItemSeq: seqValue },
-          },
-        });
+        if (existingSeq) {
+          // SKU already has a lineItemSeq → omit custom so commercetools merges
+          result.push({ ...u });
+        } else {
+          // New SKU → assign custom
+          const seqValue = getOrCreateLineItemSeq(cartKey!, sku, seqMap);
+          result.push({
+            ...u,
+            custom: {
+              type: { key: 'line-item-seq-type' },
+              fields: { lineItemSeq: seqValue },
+            },
+          });
+        }
       } else {
         result.push(u);
       }
@@ -91,34 +113,47 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
   return result;
 }
 
+/** ---------- Route ---------- */
 router.post('/', async (req, res) => {
-const start = Date.now(); // start timer
+  const start = Date.now(); // start timer
 
-console.log('--- Cart Extension Request ---');
-console.log('Incoming Payload:', JSON.stringify(req.body, null, 2));
+  console.log('--- Cart Extension Request ---');
+  console.log('Incoming Payload:', JSON.stringify(req.body, null, 2));
 
-const payload = req.body;
-const cartObj = payload?.resource?.obj ?? {};
-const cart = {
-  id: cartObj?.id,
-  version: cartObj?.version,
-  key: cartObj?.key,
-  lineItems: cartObj?.lineItems ?? [],
-};
+  const payload = req.body;
 
-try {
-  const actions = await buildCartUpdateActions(payload, cart);
+  if (payload?.resource?.typeId !== 'cart') {
+    const duration = Date.now() - start;
+    console.log(`Extension finished in ${duration} ms (non-cart request)`);
+    return res.json({ actions: [] });
+  }
 
-  const duration = Date.now() - start; // end timer
-  console.log(`Extension execution time: ${duration} ms`);
+  const cartObj = payload?.resource?.obj ?? {};
+  const cart = {
+    id: cartObj?.id,
+    version: cartObj?.version,
+    key: cartObj?.key,
+    lineItems: cartObj?.lineItems ?? [],
+  };
 
-  return res.json({ actions });
-} catch (err: any) {
-  const duration = Date.now() - start;
-  console.error(`Extension failed after ${duration} ms:`, err?.message || err);
-  return res.status(500).json({ actions: [], error: err?.message || String(err) });
-}
+  try {
+    const actions = await buildCartUpdateActions(payload, cart);
+    const duration = Date.now() - start;
+
+    console.log('Computed actions:', JSON.stringify(actions, null, 2));
+    console.log(`Extension finished in ${duration} ms`);
+
+    // Warn if close to timeout
+    if (duration > 1500) {
+      console.warn(`⚠️ Extension execution time ${duration} ms is close to timeout limit (2000 ms)`);
+    }
+
+    return res.json({ actions });
+  } catch (err: any) {
+    const duration = Date.now() - start;
+    console.error(`Extension error after ${duration} ms:`, err?.message || err);
+    return res.status(500).json({ actions: [], error: err?.message || String(err) });
+  }
 });
-
 
 export default router;
