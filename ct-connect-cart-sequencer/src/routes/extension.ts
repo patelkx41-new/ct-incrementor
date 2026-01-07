@@ -8,9 +8,15 @@ function padSeq(n: number, width = 8): string {
   return n.toString().padStart(width, '0');
 }
 
-function generateLineItemSeq(cartKey: string, index: number): number {
-  // Concatenate cartKey (string of digits) + index, then parse as number
-  return parseInt(`${cartKey}${index}`, 10);
+/**
+ * Generate a numeric sequence per SKU.
+ * Concatenate cartKey + occurrence count for this SKU.
+ */
+function generateLineItemSeq(cartKey: string, sku: string, cart: any): number {
+  const existingCount = (cart.lineItems ?? []).filter(
+      (li: any) => li.variant?.sku === sku
+  ).length;
+  return parseInt(`${cartKey}${existingCount + 1}`, 10);
 }
 
 /** ---------- Core logic ---------- */
@@ -36,22 +42,21 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
 
     // Inject numeric identifiers into incoming addLineItem actions
     const incomingUpdates = payload?.resource?.actions ?? [];
-    let counter = (cart.lineItems?.length ?? 0) + 1;
 
     incomingUpdates.forEach((u: any) => {
       if (u.action === 'addLineItem') {
+        const seqValue = generateLineItemSeq(cartKey!, u.sku, cart);
+
         result.push({
           ...u,
-          // key: `${cartKey}${counter}`, // if you want lineItem.key as string
-          // OR use custom field if you prefer numeric type
+          // skip lineItem.key so commercetools merges quantities
           custom: {
             type: { key: 'line-item-seq-type' },
             fields: {
-              lineItemSeq: generateLineItemSeq(cartKey!, counter),
+              lineItemSeq: seqValue,
             },
           },
         });
-        counter++;
       } else {
         result.push(u);
       }
@@ -59,13 +64,14 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
 
     // Add numeric custom field for existing lineItems missing a key
     (cart.lineItems ?? []).forEach((li: any, index: number) => {
-      if (!li.key) {
+      if (!li.key && !li.custom?.fields?.lineItemSeq) {
+        const seqValue = generateLineItemSeq(cartKey!, li.variant?.sku, cart);
         result.push({
           action: 'setLineItemCustomType',
           lineItemId: li.id,
           type: { key: 'line-item-seq-type' }, // must exist in your project
           fields: {
-            lineItemSeq: generateLineItemSeq(cartKey!, index + 1),
+            lineItemSeq: seqValue,
           },
         });
       }
