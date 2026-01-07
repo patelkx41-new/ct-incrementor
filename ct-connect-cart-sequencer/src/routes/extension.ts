@@ -39,8 +39,8 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
     const seqMap = new Map<string, number>();
     (cart.lineItems ?? []).forEach((li: any) => {
       const sku = li.sku || li.variant?.sku;
-      console.log(`Inspecting initial lineItem id=${li.id}, sku=${sku}, custom=${JSON.stringify(li.custom)}`);
-      if (sku && !li.custom?.fields?.lineItemSeq) {
+      if (sku) {
+        console.log(`Inspecting initial lineItem id=${li.id}, sku=${sku}`);
         const seqValue = getOrCreateLineItemSeq(cartKey, sku, seqMap);
         console.log(`Assigning lineItemSeq=${seqValue} to lineItem id=${li.id}`);
         result.push({
@@ -64,19 +64,18 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
       result.push({ action: 'setKey', key: cartKey });
     }
 
-    // Build SKU → lineItemSeq map
+    // Build SKU → lineItem map
     const seqMap = new Map<string, number>();
     const skuMap = new Map<string, any>();
     (cart.lineItems ?? []).forEach((li: any) => {
       const sku = li.sku || li.variant?.sku;
       if (sku) {
         skuMap.set(sku, li);
-        if (li.custom?.fields?.lineItemSeq) {
-          seqMap.set(sku, li.custom.fields.lineItemSeq);
-          console.log(`Reusing existing lineItemSeq=${li.custom.fields.lineItemSeq} for sku=${sku}`);
-        } else {
-          const seqValue = getOrCreateLineItemSeq(cartKey!, sku, seqMap);
-          console.log(`Assigning new lineItemSeq=${seqValue} to lineItem id=${li.id}`);
+        // Always ensure we have a numeric reference
+        let seqValue = seqMap.get(sku);
+        if (!seqValue) {
+          seqValue = getOrCreateLineItemSeq(cartKey!, sku, seqMap);
+          console.log(`Assigning lineItemSeq=${seqValue} to lineItem id=${li.id}`);
           result.push({
             action: 'setLineItemCustomType',
             lineItemId: li.id,
@@ -98,7 +97,7 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
         const existing = skuMap.get(sku);
 
         if (existing) {
-          // Intercept duplicate add → replace with changeLineItemQuantity
+          // SKU already in cart → merge
           const newQty = existing.quantity + (u.quantity ?? 1);
           console.log(`Duplicate add detected for sku=${sku}. Converting to changeLineItemQuantity. New qty=${newQty}`);
           result.push({
@@ -107,7 +106,7 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
             quantity: newQty
           });
         } else {
-          // First time add → attach custom seq
+          // SKU not in cart → first add → attach custom
           const seqValue = getOrCreateLineItemSeq(cartKey!, sku, seqMap);
           console.log(`New SKU=${sku}, assigning lineItemSeq=${seqValue}`);
           result.push({
