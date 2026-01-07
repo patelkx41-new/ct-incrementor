@@ -14,13 +14,11 @@ function getOrCreateLineItemSeq(
     seqMap: Map<string, number>
 ): number {
   if (seqMap.has(sku)) {
-    console.log(`Reusing existing lineItemSeq=${seqMap.get(sku)} for sku=${sku}`);
     return seqMap.get(sku)!;
   }
   const nextIndex = seqMap.size + 1;
   const seqValue = parseInt(`${cartKey}${nextIndex}`, 10);
   seqMap.set(sku, seqValue);
-  console.log(`Generated new lineItemSeq=${seqValue} for sku=${sku}`);
   return seqValue;
 }
 
@@ -33,16 +31,13 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
   if (payload?.action === 'Create') {
     const seq = await nextCartSeq();
     const cartKey = padSeq(seq, 8);
-    console.log(`Generated new cartKey=${cartKey} for Create`);
     result.push({ action: 'setKey', key: cartKey });
 
     const seqMap = new Map<string, number>();
     (cart.lineItems ?? []).forEach((li: any) => {
       const sku = li.sku || li.variant?.sku;
       if (sku) {
-        console.log(`Inspecting initial lineItem id=${li.id}, sku=${sku}`);
         const seqValue = getOrCreateLineItemSeq(cartKey, sku, seqMap);
-        console.log(`Assigning lineItemSeq=${seqValue} to lineItem id=${li.id}`);
         result.push({
           action: 'setLineItemCustomType',
           lineItemId: li.id,
@@ -60,22 +55,38 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
     if (!cartKey) {
       const seq = await nextCartSeq();
       cartKey = padSeq(seq, 8);
-      console.log(`Generated new cartKey=${cartKey} for Update`);
       result.push({ action: 'setKey', key: cartKey });
     }
 
-    // Build SKU → lineItem map
     const seqMap = new Map<string, number>();
     const skuMap = new Map<string, any>();
+
+    // Walk current line items
     (cart.lineItems ?? []).forEach((li: any) => {
       const sku = li.sku || li.variant?.sku;
-      if (sku) {
-        skuMap.set(sku, li);
-        // Always ensure we have a numeric reference
-        let seqValue = seqMap.get(sku);
-        if (!seqValue) {
-          seqValue = getOrCreateLineItemSeq(cartKey!, sku, seqMap);
-          console.log(`Assigning lineItemSeq=${seqValue} to lineItem id=${li.id}`);
+      if (!sku) return;
+
+      if (skuMap.has(sku)) {
+        // Duplicate SKU → collapse into canonical
+        const existing = skuMap.get(sku);
+        const newQty = existing.quantity + li.quantity;
+
+        // Update canonical quantity
+        result.push({
+          action: 'changeLineItemQuantity',
+          lineItemId: existing.id,
+          quantity: newQty,
+        });
+
+        // Remove duplicate line item
+        result.push({
+          action: 'removeLineItem',
+          lineItemId: li.id,
+        });
+      } else {
+        // First time SKU → ensure sequence
+        const seqValue = getOrCreateLineItemSeq(cartKey!, sku, seqMap);
+        if (!li.custom?.fields?.lineItemSeq) {
           result.push({
             action: 'setLineItemCustomType',
             lineItemId: li.id,
@@ -83,43 +94,7 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
             fields: { lineItemSeq: seqValue },
           });
         }
-      }
-    });
-
-    // Inspect incoming update actions
-    const incomingUpdates = payload?.resource?.actions ?? [];
-    console.log(`Incoming update actions count=${incomingUpdates.length}`);
-
-    incomingUpdates.forEach((u: any, idx: number) => {
-      console.log(`Processing incoming action[${idx}]: ${JSON.stringify(u)}`);
-      if (u.action === 'addLineItem') {
-        const sku = u.sku;
-        const existing = skuMap.get(sku);
-
-        if (existing) {
-          // SKU already in cart → merge
-          const newQty = existing.quantity + (u.quantity ?? 1);
-          console.log(`Duplicate add detected for sku=${sku}. Converting to changeLineItemQuantity. New qty=${newQty}`);
-          result.push({
-            action: 'changeLineItemQuantity',
-            lineItemId: existing.id,
-            quantity: newQty
-          });
-        } else {
-          // SKU not in cart → first add → attach custom
-          const seqValue = getOrCreateLineItemSeq(cartKey!, sku, seqMap);
-          console.log(`New SKU=${sku}, assigning lineItemSeq=${seqValue}`);
-          result.push({
-            ...u,
-            custom: {
-              type: { key: 'line-item-seq-type' },
-              fields: { lineItemSeq: seqValue },
-            },
-          });
-        }
-      } else {
-        console.log(`Forwarding non-addLineItem action: ${u.action}`);
-        result.push(u);
+        skuMap.set(sku, li);
       }
     });
   }
