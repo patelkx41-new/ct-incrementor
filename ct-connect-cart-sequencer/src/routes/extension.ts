@@ -1,119 +1,106 @@
+
 import { Router } from 'express';
-import { nextCartSeq } from './seq.js'; // atomic sequence generator
+import { nextCartSeq, nextLineItemSeq } from './seq.js'; // both backed by Custom Objects (OCC)
 
 const router = Router();
 
-/** ---------- Helpers ---------- */
-function padSeq(n: number, width = 8): string {
-  return n.toString().padStart(width, '0');
+/** Extract addLineItem actions from payload, with backward compatibility */
+function getAddLineItemActions(payload: any): any[] {
+  // Primary: payload.updates (matches your example)
+  const updates = payload?.updates;
+
+  // Backward compatibility: some implementations name it `actions`
+  const actions = payload?.actions;
+
+  // Normalize to array (prefer updates if present)
+  const list = Array.isArray(updates)
+      ? updates
+      : Array.isArray(actions)
+          ? actions
+          : [];
+
+  return list.filter((a: any) => a?.action === 'addLineItem');
 }
 
-function getOrCreateLineItemSeq(
-    cartKey: string,
-    sku: string,
-    seqMap: Map<string, number>
-): number {
-  if (seqMap.has(sku)) {
-    return seqMap.get(sku)!;
+
+/**
+ * Match the line item created/affected by an addLineItem action.
+ * Prefer SKU when available; fallback to productId+variantId.
+ */
+function findLineItemForAdd(cart: any, add: any) {
+  const items = Array.isArray(cart?.lineItems) ? cart.lineItems : [];
+
+  if (add?.sku) {
+    return items.find((li: any) => (li.sku || li.variant?.sku) === add.sku);
   }
-  const nextIndex = seqMap.size + 1;
-  const seqValue = parseInt(`${cartKey}${nextIndex}`, 10);
-  seqMap.set(sku, seqValue);
-  return seqValue;
+  if (add?.productId && typeof add?.variantId === 'number') {
+    return items.find((li: any) => li.productId === add.productId && li.variant?.id === add.variantId);
+  }
+  return undefined;
 }
 
 /** ---------- Core logic ---------- */
 async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
   const result: any[] = [];
-  console.log(`buildCartUpdateActions invoked with action=${payload?.action}, cartKey=${cart.key}`);
 
-  // CREATE
+  // ✅ CREATE: Assign cart key only
   if (payload?.action === 'Create') {
-    const seq = await nextCartSeq();
-    const cartKey = padSeq(seq, 8);
-    result.push({ action: 'setKey', key: cartKey });
+    if (!cart.key) {
+      const cartKey = await nextCartSeq();
+      result.push({ action: 'setKey', key: cartKey });
+    }
+    return result;
+  }
 
-    const seqMap = new Map<string, number>();
-    (cart.lineItems ?? []).forEach((li: any) => {
-      const sku = li.sku || li.variant?.sku;
-      if (sku) {
-        const seqValue = getOrCreateLineItemSeq(cartKey, sku, seqMap);
+  // ✅ UPDATE: For each addLineItem in request, set custom field "lineItemKey" with incremental value
+  if (payload?.action === 'Update' || payload?.version) {
+    const addActions = getAddLineItemActions(payload);
+    if (addActions.length === 0) return result;
+
+    for (const add of addActions) {
+      const li = findLineItemForAdd(cart, add);
+      if (!li) continue;
+
+      // If already has the field, skip (idempotent)
+      const existing = li?.custom?.fields?.lineItemKey;
+      if (existing !== undefined && existing !== null && String(existing).trim() !== '') {
+        continue;
+      }
+
+      // Ensure line item has correct custom type (optional but recommended)
+      // If your system guarantees the type exists already, you can REMOVE this block.
+      const currentTypeKey = li?.custom?.type?.key;
+      if (currentTypeKey !== 'line-item-seq-type') {
         result.push({
           action: 'setLineItemCustomType',
           lineItemId: li.id,
           type: { key: 'line-item-seq-type' },
-          fields: { lineItemSeq: seqValue },
+          fields: li?.custom?.fields ?? {}
         });
       }
-    });
-    return result;
-  }
 
-  // UPDATE
-  if (payload?.action === 'Update' || payload?.version) {
-    let cartKey = cart.key;
-    if (!cartKey) {
-      const seq = await nextCartSeq();
-      cartKey = padSeq(seq, 8);
-      result.push({ action: 'setKey', key: cartKey });
+      // Generate incremental key (from Custom Object sequence)
+      const liKey = await nextLineItemSeq(); // global or per-cart sequence - your choice
+
+      // ✅ Set the custom field
+      result.push({
+        action: 'setLineItemCustomField',
+        lineItemId: li.id,
+        name: 'lineItemSeq',
+        value: liKey,
+      });
     }
-
-    const seqMap = new Map<string, number>();
-    const skuMap = new Map<string, any>();
-
-    // Walk current line items
-    (cart.lineItems ?? []).forEach((li: any) => {
-      const sku = li.sku || li.variant?.sku;
-      if (!sku) return;
-
-      if (skuMap.has(sku)) {
-        // Duplicate SKU → collapse into canonical
-        const existing = skuMap.get(sku);
-        const newQty = existing.quantity + li.quantity;
-
-        // Update canonical quantity
-        result.push({
-          action: 'changeLineItemQuantity',
-          lineItemId: existing.id,
-          quantity: newQty,
-        });
-
-        // Remove duplicate line item
-        result.push({
-          action: 'removeLineItem',
-          lineItemId: li.id,
-        });
-      } else {
-        // First time SKU → ensure sequence
-        const seqValue = getOrCreateLineItemSeq(cartKey!, sku, seqMap);
-        if (!li.custom?.fields?.lineItemSeq) {
-          result.push({
-            action: 'setLineItemCustomType',
-            lineItemId: li.id,
-            type: { key: 'line-item-seq-type' },
-            fields: { lineItemSeq: seqValue },
-          });
-        }
-        skuMap.set(sku, li);
-      }
-    });
   }
 
-  console.log(`Final computed actions count=${result.length}`);
   return result;
 }
 
 /** ---------- Route ---------- */
 router.post('/', async (req, res) => {
   const start = Date.now();
-  console.log('--- Cart Extension Request ---');
-  console.log('Incoming Payload:', JSON.stringify(req.body, null, 2));
-
   const payload = req.body;
 
   if (payload?.resource?.typeId !== 'cart') {
-    const duration = Date.now() - start;
-    console.log(`Extension finished in ${duration} ms (non-cart request)`);
     return res.json({ actions: [] });
   }
 
@@ -128,16 +115,13 @@ router.post('/', async (req, res) => {
   try {
     const actions = await buildCartUpdateActions(payload, cart);
     const duration = Date.now() - start;
-    console.log('Computed actions:', JSON.stringify(actions, null, 2));
-    console.log(`Extension finished in ${duration} ms`);
-    if (duration > 1500) {
-      console.warn(`⚠️ Extension execution time ${duration} ms is close to timeout limit (2000 ms)`);
-    }
+
     return res.json({ actions });
   } catch (err: any) {
-    const duration = Date.now() - start;
-    console.error(`Extension error after ${duration} ms:`, err?.message || err);
-    return res.status(500).json({ actions: [], error: err?.message || String(err) });
+    // Extensions should return structured errors (not 500) to the platform
+    return res.status(200).json({
+      errors: [{ code: 'ExtensionBadRequest', message: err?.message || String(err) }],
+    });
   }
 });
 

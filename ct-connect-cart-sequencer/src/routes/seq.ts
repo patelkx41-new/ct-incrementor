@@ -8,8 +8,8 @@ export async function nextCartSeq(): Promise<number> {
 }
 
 /** Per-cart line item sequence counter */
-export async function nextLineItemSeq(cartId: string): Promise<number> {
-  return nextSeq(`${cartId}`);
+export async function nextLineItemSeq(): Promise<number> {
+  return nextSeq('lineItemKey');
 }
 
 /** Optimistic concurrency safe increment with limited retries */
