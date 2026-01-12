@@ -4,8 +4,6 @@ deployAs:
   - name: ct-connect-cart-sequencer
     applicationType: service
     endpoint: /           # the service root; our app exposes /extension and /health under it
-    scripts:
-      postDeploy: node ct-connect-cart-sequencer/scripts/post-deploy.js
     configuration:
       # Non-secret env vars that will be visible to deployers
       standardConfiguration:
