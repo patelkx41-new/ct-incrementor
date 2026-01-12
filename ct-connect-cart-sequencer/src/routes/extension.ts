@@ -41,7 +41,7 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
         result.push({
           action: 'setLineItemCustomType',
           lineItemId: li.id,
-          type: { key: 'line-item-seq-type' },
+          type: { key: 'order-lineitem-custom-type' },
           fields: { lineItemSeq: seqValue },
         });
       }
@@ -90,7 +90,7 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
           result.push({
             action: 'setLineItemCustomType',
             lineItemId: li.id,
-            type: { key: 'line-item-seq-type' },
+            type: { key: 'order-lineitem-custom-type' },
             fields: { lineItemSeq: seqValue },
           });
         }
