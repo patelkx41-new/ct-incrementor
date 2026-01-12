@@ -43,7 +43,7 @@ function findLineItemForAdd(cart: any, add: any) {
 async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
   const result: any[] = [];
 
-  // ✅ CREATE: Assign cart key only
+  // CREATE: Assign cart key only
   if (payload?.action === 'Create') {
     if (!cart.key) {
       const cartKey = await nextCartSeq();
@@ -52,7 +52,7 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
     return result;
   }
 
-  // ✅ UPDATE: For each addLineItem in request, set custom field "lineItemKey" with incremental value
+  // UPDATE: For each addLineItem in request, set custom field "lineItemKey" with incremental value
   if (payload?.action === 'Update' || payload?.version) {
     const addActions = getAddLineItemActions(payload);
     if (addActions.length === 0) return result;
@@ -70,11 +70,11 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
       // Ensure line item has correct custom type (optional but recommended)
       // If your system guarantees the type exists already, you can REMOVE this block.
       const currentTypeKey = li?.custom?.type?.key;
-      if (currentTypeKey !== 'line-item-seq-type') {
+      if (currentTypeKey !== 'order-lineitem-custom-type') {
         result.push({
           action: 'setLineItemCustomType',
           lineItemId: li.id,
-          type: { key: 'line-item-seq-type' },
+          type: { key: 'order-lineitem-custom-type' },
           fields: li?.custom?.fields ?? {}
         });
       }
@@ -82,7 +82,7 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
       // Generate incremental key (from Custom Object sequence)
       const liKey = await nextLineItemSeq(); // global or per-cart sequence - your choice
 
-      // ✅ Set the custom field
+      // Set the custom field
       result.push({
         action: 'setLineItemCustomField',
         lineItemId: li.id,
