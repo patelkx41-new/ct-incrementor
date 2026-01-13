@@ -38,12 +38,23 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
       const sku = li.sku || li.variant?.sku;
       if (sku) {
         const seqValue = getOrCreateLineItemSeq(cartKey, sku, seqMap);
-        result.push({
-          action: 'setLineItemCustomType',
-          lineItemId: li.id,
-          type: { key: 'order-lineitem-custom-type' },
-          fields: { lineItemSeq: seqValue },
-        });
+        const currentTypeKey = li?.custom?.type?.key;
+        console.log(`currentTypeKey2=${currentTypeKey}`);
+        if (currentTypeKey === 'order-lineitem-custom-type') {
+          result.push({
+            action: 'setLineItemCustomField',
+            lineItemId: li.id,
+            name: 'lineItemSeq',
+            value: seqValue,
+          });
+        } else {
+          result.push({
+            action: 'setLineItemCustomType',
+            lineItemId: li.id,
+            type: {key: 'order-lineitem-custom-type'},
+            fields: { lineItemSeq: seqValue }
+          });
+        }
       }
     });
     return result;
@@ -86,12 +97,22 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
       } else {
         // First time SKU → ensure sequence
         const seqValue = getOrCreateLineItemSeq(cartKey!, sku, seqMap);
-        if (!li.custom?.fields?.lineItemSeq) {
+        const currentTypeKey = li?.custom?.type?.key;
+        console.log(`currentTypeKey3=${currentTypeKey}`);
+
+        if (currentTypeKey === 'order-lineitem-custom-type') {
+          result.push({
+            action: 'setLineItemCustomField',
+            lineItemId: li.id,
+            name: 'lineItemSeq',
+            value: seqValue,
+          });
+        } else {
           result.push({
             action: 'setLineItemCustomType',
             lineItemId: li.id,
-            type: { key: 'order-lineitem-custom-type' },
-            fields: { lineItemSeq: seqValue },
+            type: {key: 'order-lineitem-custom-type'},
+            fields: li?.custom?.fields ?? {}
           });
         }
         skuMap.set(sku, li);
