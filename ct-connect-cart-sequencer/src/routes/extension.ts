@@ -110,7 +110,7 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
             action: 'setLineItemCustomType',
             lineItemId: li.id,
             type: { key: 'order-lineitem-custom-type' },
-            fields: li?.custom?.fields ?? {}
+            value: seqValue,
           });
         }
 
