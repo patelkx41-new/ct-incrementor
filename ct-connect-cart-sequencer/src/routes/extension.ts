@@ -44,14 +44,14 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
             action: 'setLineItemCustomField',
             lineItemId: li.id,
             name: 'lineItemSeq',
-            value: seqValue,
+            value: seqValue
           });
         } else {
           result.push({
             action: 'setLineItemCustomType',
             lineItemId: li.id,
             type: { key: 'order-lineitem-custom-type' },
-            fields: seqValue
+            fields: {'lineItemSeq' : seqValue }
           });
         }
 
@@ -103,14 +103,14 @@ async function buildCartUpdateActions(payload: any, cart: any): Promise<any[]> {
             action: 'setLineItemCustomField',
             lineItemId: li.id,
             name: 'lineItemSeq',
-            value: seqValue,
+            value: seqValue
           });
         } else {
           result.push({
             action: 'setLineItemCustomType',
             lineItemId: li.id,
             type: { key: 'order-lineitem-custom-type' },
-            value: seqValue,
+            fields: {'lineItemSeq' : seqValue }
           });
         }
 
